@@ -69,9 +69,14 @@ jobs:
                   if type(comment_id) is not int or comment_id < 1:
                       return False
               body = message.get("body")
-              # One explicit prefix, not a quoted/incidental mention or another username.
-              return isinstance(body, str) and re.match(r"\A@devin(?=[ \t\r\n]|\Z)", body,
-                                                         re.IGNORECASE | re.ASCII) is not None
+              if not isinstance(body, str):
+                  return False
+              # Exact test markers avoid notifying GitHub users named devin or copilot.
+              if body.rstrip("\r\n") in ("devin: dry-run check", "copilot: dry-run check"):
+                  return True
+              # Keep the existing explicit prefix, not a quoted/incidental mention.
+              return re.match(r"\A@devin(?=[ \t\r\n]|\Z)", body,
+                              re.IGNORECASE | re.ASCII) is not None
 
           try:
               with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
@@ -80,7 +85,7 @@ jobs:
               raise SystemExit("Could not read a GitHub event; no action taken.") from None
 
           if matches(event):
-              print("Allowlisted @devin mention detected. Dry run: no Devin request was sent.")
+              print("Allowlisted dry-run trigger detected. No provider request was sent.")
           else:
-              print("No eligible @devin mention. No action taken.")
+              print("No eligible dry-run trigger. No action taken.")
           PY
