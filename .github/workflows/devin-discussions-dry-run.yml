@@ -1,0 +1,86 @@
+# Review draft: this workflow only detects mentions. It never contacts Devin.
+name: Detect Devin mentions in Discussions (dry run)
+
+on:
+  discussion:
+    types: [created]
+  discussion_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  detect:
+    if: >-
+      github.repository_id == '1500474385' &&
+      github.run_attempt == '1' &&
+      ((github.actor_id == '10498929' && github.actor == 'YogliB') ||
+       (github.actor_id == '258896710' && github.actor == 'WiseDragonDev'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - name: Check an allowlisted author's mention
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+
+          allow = {10498929: "yoglib", 258896710: "wisedragondev"}
+
+          def as_object(value):
+              return value if isinstance(value, dict) else {}
+
+          def user_identity(value):
+              user = as_object(value)
+              user_id, login = user.get("id"), user.get("login")
+              if type(user_id) is not int or not isinstance(login, str):
+                  return None
+              if user.get("type") != "User" or allow.get(user_id) != login.lower():
+                  return None
+              return user_id
+
+          def matches(event):
+              event = as_object(event)
+              name = os.environ.get("GITHUB_EVENT_NAME")
+              if name not in ("discussion", "discussion_comment"):
+                  return False
+              if event.get("action") != "created" or os.environ.get("GITHUB_RUN_ATTEMPT") != "1":
+                  return False
+              repo = as_object(event.get("repository"))
+              if repo.get("id") != 1500474385 or repo.get("full_name") != "YogliB/bots-playground":
+                  return False
+              sender = user_identity(event.get("sender"))
+              if sender is None or str(sender) != os.environ.get("GITHUB_ACTOR_ID"):
+                  return False
+              if any(os.environ.get(var, "").lower() != allow[sender]
+                     for var in ("GITHUB_ACTOR", "GITHUB_TRIGGERING_ACTOR")):
+                  return False
+              discussion = as_object(event.get("discussion"))
+              number = discussion.get("number")
+              if type(number) is not int or number < 1:
+                  return False
+              message = discussion if name == "discussion" else as_object(event.get("comment"))
+              if user_identity(message.get("user")) != sender:
+                  return False
+              if name == "discussion_comment":
+                  comment_id = message.get("id")
+                  if type(comment_id) is not int or comment_id < 1:
+                      return False
+              body = message.get("body")
+              # One explicit prefix, not a quoted/incidental mention or another username.
+              return isinstance(body, str) and re.match(r"\A@devin(?=[ \t\r\n]|\Z)", body,
+                                                         re.IGNORECASE | re.ASCII) is not None
+
+          try:
+              with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+                  event = json.load(stream)
+          except (OSError, ValueError, KeyError, RecursionError):
+              raise SystemExit("Could not read a GitHub event; no action taken.") from None
+
+          if matches(event):
+              print("Allowlisted @devin mention detected. Dry run: no Devin request was sent.")
+          else:
+              print("No eligible @devin mention. No action taken.")
+          PY
