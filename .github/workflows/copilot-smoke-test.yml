@@ -55,6 +55,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import os
+          import signal
           import subprocess
           import tempfile
           from pathlib import Path
@@ -76,6 +77,9 @@ jobs:
                   "LANG": "C.UTF-8", "CI": "true", "GITHUB_ACTIONS": "true",
                   "GITHUB_TOKEN": token,
               }
+              # Preserve the runner's orphan-process cleanup tag, not the rest of its environment.
+              if os.environ.get("RUNNER_TRACKING_ID"):
+                  isolated["RUNNER_TRACKING_ID"] = os.environ["RUNNER_TRACKING_ID"]
               # Use a nonempty allowlist with no tool names that exist. Empty lists
               # are not equivalent. Verified on this pinned version against loopback.
               command = [
@@ -86,12 +90,29 @@ jobs:
                   "--disable-client-telemetry", "--sync-session=off", "--no-experimental",
                   "--log-level", "none", "--max-ai-credits", "30",
               ]
+              def stop_group(process):
+                  # The npm launcher can leave a native child sharing its pipes.
+                  try:
+                      os.killpg(process.pid, signal.SIGKILL)
+                  except ProcessLookupError:
+                      pass
+                  try:
+                      process.communicate(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      # The job will fail and the runner can clean tracked orphans.
+                      pass
+
+              process = None
               try:
-                  result = subprocess.run(command, cwd=work, env=isolated, stdin=subprocess.DEVNULL,
-                                          capture_output=True, text=True, timeout=45, check=False)
+                  process = subprocess.Popen(command, cwd=work, env=isolated,
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                             stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+                  stdout, _ = process.communicate(timeout=45)
               except (OSError, ValueError, subprocess.TimeoutExpired):
+                  if process is not None:
+                      stop_group(process)
                   raise SystemExit("Copilot result not confirmed. Check usage before retrying.") from None
-              if result.returncode or result.stdout.strip() != "COPILOT_PLAYGROUND_OK":
+              if process.returncode or stdout.strip() != "COPILOT_PLAYGROUND_OK":
                   raise SystemExit("Copilot result not confirmed. Check usage before retrying.")
           print("COPILOT_PLAYGROUND_OK (fixed response verified)")
           PY
