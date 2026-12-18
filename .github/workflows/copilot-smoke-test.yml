@@ -1,0 +1,118 @@
+# LOCAL REVIEW DRAFT. Proposed path: .github/workflows/copilot-smoke-test.yml
+# Do not merge or arm until YogliB verifies his Copilot included balance and no
+# additional AI-credit spend. GITHUB_TOKEN usage bills the repository OWNER's
+# Copilot seat, not the user clicking Run workflow. No PAT is needed.
+# Owner creates copilot-smoke-test environment, restricted to main, with YogliB
+# as required reviewer, no self-review or admin bypass. Set the environment-only
+# variable COPILOT_SMOKE_ARMED=yes for the approved run, then clear it. Do not
+# define this variable at repository or organization level. WiseDragonDev starts
+# one run, YogliB approves it after checking the billing guard. Do not rerun.
+
+name: Copilot fixed-response smoke test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  smoke:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository_id == '1500474385' &&
+      github.repository == 'YogliB/bots-playground' &&
+      github.workflow_ref == 'YogliB/bots-playground/.github/workflows/copilot-smoke-test.yml@refs/heads/main' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1' &&
+      github.triggering_actor == github.actor &&
+      ((github.actor_id == '10498929' && github.actor == 'YogliB') ||
+       (github.actor_id == '258896710' && github.actor == 'WiseDragonDev'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: copilot-smoke-test
+    concurrency:
+      group: copilot-smoke-test
+      cancel-in-progress: false
+    permissions:
+      copilot-requests: write
+    steps:
+      - name: Verify owner arming and install the pinned CLI
+        shell: bash
+        env:
+          SMOKE_ARMED: ${{ vars.COPILOT_SMOKE_ARMED }}
+        run: |
+          if [[ "$SMOKE_ARMED" != yes ]]; then
+            echo 'Smoke test not armed. No Copilot request sent.'
+            exit 1
+          fi
+          unset GITHUB_TOKEN GH_TOKEN COPILOT_GITHUB_TOKEN
+          npm install --ignore-scripts --no-audit --no-fund \
+            --prefix "$RUNNER_TEMP/copilot-smoke-cli" @github/copilot@1.0.128
+      - name: Ask for one fixed response, with no model tools
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import signal
+          import subprocess
+          import tempfile
+          from pathlib import Path
+
+          token = os.environ.get("GITHUB_TOKEN")
+          if not token:
+              raise SystemExit("No workflow token. No Copilot request sent.")
+          runner = Path(os.environ["RUNNER_TEMP"])
+          binary = runner / "copilot-smoke-cli/node_modules/.bin/copilot"
+          with tempfile.TemporaryDirectory(dir=runner, prefix="copilot-smoke-") as tmp:
+              empty = Path(tmp)
+              home = empty / "home"
+              work = empty / "work"
+              home.mkdir()
+              work.mkdir()
+              isolated = {
+                  "PATH": os.environ["PATH"], "HOME": str(home),
+                  "COPILOT_HOME": str(home / ".copilot"), "TMPDIR": tmp,
+                  "LANG": "C.UTF-8", "CI": "true", "GITHUB_ACTIONS": "true",
+                  "GITHUB_TOKEN": token,
+              }
+              # Preserve the runner's orphan-process cleanup tag, not the rest of its environment.
+              if os.environ.get("RUNNER_TRACKING_ID"):
+                  isolated["RUNNER_TRACKING_ID"] = os.environ["RUNNER_TRACKING_ID"]
+              # Use a nonempty allowlist with no tool names that exist. Empty lists
+              # are not equivalent. Verified on this pinned version against loopback.
+              command = [
+                  str(binary), "-p", "Return exactly COPILOT_PLAYGROUND_OK and stop. Do not use tools.",
+                  "-s", "--available-tools", "__no_tools_for_fixed_smoke__",
+                  "--deny-tool", "shell", "write", "--disable-builtin-mcps",
+                  "--no-custom-instructions", "--no-ask-user", "--no-auto-update",
+                  "--disable-client-telemetry", "--sync-session=off", "--no-experimental",
+                  "--log-level", "none", "--max-ai-credits", "30",
+              ]
+              def stop_group(process):
+                  # The npm launcher can leave a native child sharing its pipes.
+                  try:
+                      os.killpg(process.pid, signal.SIGKILL)
+                  except ProcessLookupError:
+                      pass
+                  try:
+                      process.communicate(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      # The job will fail and the runner can clean tracked orphans.
+                      pass
+
+              process = None
+              try:
+                  process = subprocess.Popen(command, cwd=work, env=isolated,
+                                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                             stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+                  stdout, _ = process.communicate(timeout=45)
+              except (OSError, ValueError, subprocess.TimeoutExpired):
+                  if process is not None:
+                      stop_group(process)
+                  raise SystemExit("Copilot result not confirmed. Check usage before retrying.") from None
+              if process.returncode or stdout.strip() != "COPILOT_PLAYGROUND_OK":
+                  raise SystemExit("Copilot result not confirmed. Check usage before retrying.")
+          print("COPILOT_PLAYGROUND_OK (fixed response verified)")
+          PY
